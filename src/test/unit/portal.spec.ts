@@ -1,36 +1,148 @@
 import { describe, expect, test } from 'vitest';
 
 import { databaseFixture } from '../helpers/database';
+import { requestEvent } from '../helpers/request';
 
-import { groupsFromClaims, readClaim } from '#server/features/identity/oauth';
+import {
+  assertAllowedAccess,
+  identityFromHeaders,
+  splitValues,
+} from '#server/features/identity/headers';
 import { isGrantExpired } from '#server/features/vpn/lifecycle';
-import { parseDuration } from '#server/utils/config';
+import { AUTH_ENV, parseDuration } from '#server/utils/config';
+
+const trusted = '10.1.2.3';
+const untrusted = '8.8.8.8';
+
+function headers(overrides: Record<string, string> = {}) {
+  return {
+    'x-authentik-username': 'alice',
+    'x-authentik-uid': 'uid-alice',
+    'x-authentik-email': 'alice@example.com',
+    'x-authentik-name': 'Alice Doe',
+    'x-authentik-groups': 'vpn-users|staff',
+    ...overrides,
+  };
+}
+
+describe('proxy identity', () => {
+  test('reads identity and groups from Authentik headers', () => {
+    const identity = identityFromHeaders(
+      requestEvent(
+        'http://portal.test/api/session',
+        { headers: headers() },
+        trusted
+      )
+    );
+    expect(identity).toEqual({
+      subject: 'uid-alice',
+      username: 'alice',
+      name: 'Alice Doe',
+      email: 'alice@example.com',
+      groups: ['vpn-users', 'staff'],
+    });
+  });
+
+  test('falls back to the username when the subject header is missing', () => {
+    const identity = identityFromHeaders(
+      requestEvent(
+        'http://portal.test/api/session',
+        { headers: headers({ 'x-authentik-uid': '' }) },
+        trusted
+      )
+    );
+    expect(identity?.subject).toBe('alice');
+  });
+
+  test('ignores headers from an untrusted source', () => {
+    expect(
+      identityFromHeaders(
+        requestEvent(
+          'http://portal.test/api/session',
+          { headers: headers() },
+          untrusted
+        )
+      )
+    ).toBeUndefined();
+  });
+
+  test('ignores requests without an identity header', () => {
+    expect(
+      identityFromHeaders(
+        requestEvent('http://portal.test/api/session', {}, trusted)
+      )
+    ).toBeUndefined();
+  });
+
+  test('splits list headers on the configured separator', () => {
+    expect(splitValues('vpn-users|staff', '|')).toEqual(['vpn-users', 'staff']);
+    expect(splitValues(' vpn-users , staff ', ',')).toEqual([
+      'vpn-users',
+      'staff',
+    ]);
+    expect(splitValues(undefined, '|')).toEqual([]);
+    expect(splitValues('||', '|')).toEqual([]);
+  });
+});
 
 describe('group entitlement', () => {
-  test('reads a flat claim', () => {
-    expect(groupsFromClaims({ groups: ['vpn-users'] }, 'groups')).toEqual([
-      'vpn-users',
-    ]);
+  const identity = {
+    subject: 'uid',
+    username: 'alice',
+    name: 'Alice',
+    email: 'alice@example.com',
+    groups: ['vpn-users'],
+  };
+
+  test('an allow-listed group is accepted', () => {
+    expect(() => assertAllowedAccess(identity)).not.toThrow();
   });
 
-  test('reads a dotted claim', () => {
-    expect(
-      groupsFromClaims(
-        { realm_access: { roles: ['vpn-users', 'other'] } },
-        'realm_access.roles'
-      )
-    ).toEqual(['vpn-users', 'other']);
+  test('a missing or unlisted group is refused', () => {
+    expect(() => assertAllowedAccess({ ...identity, groups: [] })).toThrow();
+    expect(() =>
+      assertAllowedAccess({ ...identity, groups: ['some-other-group'] })
+    ).toThrow();
+  });
+});
+
+describe('email-domain entitlement', () => {
+  const identity = {
+    subject: 'uid',
+    username: 'alice',
+    name: 'Alice',
+    email: 'alice@example.com',
+    groups: ['vpn-users'],
+  };
+
+  function withAllowedDomains(domains: string[], run: () => void) {
+    const original = AUTH_ENV.ALLOWED_DOMAINS;
+    AUTH_ENV.ALLOWED_DOMAINS = domains;
+    try {
+      run();
+    } finally {
+      AUTH_ENV.ALLOWED_DOMAINS = original;
+    }
+  }
+
+  test('an unlisted domain is refused', () => {
+    withAllowedDomains(['other.test'], () => {
+      expect(() => assertAllowedAccess(identity)).toThrow();
+    });
   });
 
-  test('a missing claim yields no groups', () => {
-    expect(groupsFromClaims({}, 'groups')).toEqual([]);
-    expect(readClaim({}, 'missing.path')).toBeUndefined();
+  test('the domain comparison ignores case', () => {
+    withAllowedDomains(['example.com'], () => {
+      expect(() =>
+        assertAllowedAccess({ ...identity, email: 'Alice@Example.COM' })
+      ).not.toThrow();
+    });
   });
 
-  test('non-string claim entries are ignored', () => {
-    expect(
-      groupsFromClaims({ groups: ['vpn-users', 7, null] }, 'groups')
-    ).toEqual(['vpn-users']);
+  test('an allow-list without an email denies', () => {
+    withAllowedDomains(['example.com'], () => {
+      expect(() => assertAllowedAccess({ ...identity, email: null })).toThrow();
+    });
   });
 });
 
@@ -104,8 +216,8 @@ describe('one-time reveal', () => {
       role: 2,
       totpVerified: false,
       enabled: true,
-      oauthProvider: 'oidc',
-      oauthId: 'sub-alice',
+      oauthProvider: 'proxy',
+      oauthId: 'uid-alice',
     });
     const [grant] = await store.clients.insert({
       userId: user!.id,
@@ -148,8 +260,8 @@ describe('sessions', () => {
       role: 2,
       totpVerified: false,
       enabled: true,
-      oauthProvider: 'oidc',
-      oauthId: 'sub-bob',
+      oauthProvider: 'proxy',
+      oauthId: 'uid-bob',
     });
 
     await store.sessions.create(

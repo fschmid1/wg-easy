@@ -33,11 +33,13 @@ A user may have at most three live grants across all sessions. A fourth login ev
 the oldest grant and ends its session. Re-issuing inside one session replaces that
 session's grant and uses the same shared hourly limit.
 
-## What happens when a user is removed from the OIDC group?
+## What happens when a user is removed from the allowed group?
 
-The group is checked only at login. The existing session and grant keep working until
-they expire: at most the grant's maximum lifetime (8 hours) and the session's absolute
-lifetime. There is no token storage, so the portal cannot detect the removal sooner.
+The portal checks its group allow-list when it creates a session. That session and its
+grant keep working until they expire: at most the grant's maximum lifetime (8 hours) and
+the session's absolute lifetime. The proxy evaluates its own policy on every request, so
+removing the user from the Authentik application (or its policy) blocks the portal at the
+proxy immediately. Existing WireGuard peers still end with their session.
 
 ## Error: WireGuard exited with the error: Cannot find device "wg0"
 

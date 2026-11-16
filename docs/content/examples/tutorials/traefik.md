@@ -147,17 +147,56 @@ sudo docker compose up -d
 
 You can now access the Traefik dashboard at `https://traefik.$example.com$` with the credentials you set in `traefik_dynamic.yml`.
 
+## Forward authentication
+
+The portal has no login of its own, so Traefik must authenticate every request before it
+reaches the container. Add the Authentik outpost as a file-provider service and define the
+`forwardAuth` middleware in `/etc/docker/volumes/traefik/traefik_dynamic.yml`:
+
+```yaml
+http:
+    routers:
+        authentik:
+            rule: Host(`wg-easy.$example.com$`) && PathPrefix(`/outpost.goauthentik.io/`)
+            entrypoints:
+                - websecure
+            service: authentik
+            priority: 100
+    services:
+        authentik:
+            loadBalancer:
+                servers:
+                    - url: 'http://authentik-server:9000'
+    middlewares:
+        authentik:
+            forwardAuth:
+                address: 'http://authentik-server:9000/outpost.goauthentik.io/auth/traefik'
+                trustForwardHeader: true
+                authResponseHeaders:
+                    - X-authentik-username
+                    - X-authentik-groups
+                    - X-authentik-email
+                    - X-authentik-name
+                    - X-authentik-uid
+```
+
+`authentik-server` is the Authentik server container on the same Docker network. Create a
+Proxy provider and an Application in Authentik for `https://wg-easy.$example.com$`, and add
+an authorization policy for the groups that may request access.
+
 ## Add Labels to `wg-easy`
 
-To add labels to your `wg-easy` service, you can add the following to your `docker-compose.yml` file:
-
-File: `/etc/docker/containers/wg-easy/docker-compose.yml`
+Attach the router to the middleware and put the container on the same network. The portal
+must not be reachable without Traefik:
 
 ```yaml
 services:
   wg-easy:
     ...
     container_name: wg-easy
+    environment:
+      - TRUSTED_PROXIES=172.18.0.0/16
+      - AUTH_ALLOWED_GROUPS=vpn-users
     networks:
       ...
       traefik: {}
@@ -166,6 +205,7 @@ services:
       - "traefik.http.routers.wg-easy.rule=Host(`wg-easy.$example.com$`)"
       - "traefik.http.routers.wg-easy.entrypoints=websecure"
       - "traefik.http.routers.wg-easy.service=wg-easy"
+      - "traefik.http.routers.wg-easy.middlewares=authentik@file"
       - "traefik.http.services.wg-easy.loadbalancer.server.port=51821"
       - "traefik.docker.network=traefik"
     ...
@@ -176,6 +216,11 @@ networks:
     external: true
 ```
 
+`TRUSTED_PROXIES` takes IP addresses or CIDRs, not container names. Use the subnet of the
+Docker network that Traefik and `wg-easy` share (`docker network inspect traefik`), or pin
+Traefik to a static address and list that. Do not publish port `51821` on a public
+interface.
+
 ## Restart `wg-easy`
 
 ```shell
@@ -183,43 +228,30 @@ cd /etc/docker/containers/wg-easy
 sudo docker compose up -d
 ```
 
-You can now access `wg-easy` at `https://wg-easy.$example.com$` and start the setup.
+You can now access `wg-easy` at `https://wg-easy.$example.com$`; Authentik decides who may
+sign in and the portal decides who may request a configuration.
 
 ## Rate Limiting
 
-wg-easy does not implement rate limiting. Configure a Traefik rate limit
-middleware or an external security tool such as CrowdSec to limit requests to
-these paths:
+`wg-easy` does not implement rate limiting. Configure a Traefik rate limit middleware or
+an external tool such as CrowdSec if you need it. Protect only these paths:
 
-- `/api/auth/password`
-- `/api/auth/verify-2fa`
-- `/cnf/*`
+- `/api/grants`
+- `/api/grants/*`
+- `/api/auth/logout`
 
-Also protect requests using [Basic Authentication](../../advanced/api.md) on
-all `/api/*` routes. Basic credentials are checked on each authenticated API
-request, so limiting the password sign-in path alone does not cover them. The
-router example below covers only the listed sign-in and download paths.
-
-Choose limits appropriate for your deployment. When using wg-easy security logs
-for detection, configure [`TRUSTED_PROXIES`](../../advanced/config/optional-config.md#trusted-proxies)
-so that logged events contain the original client IP address.
-Configuring this also enables [CSRF origin checks](../../advanced/api.md#csrf-protection).
-
-For example, add these labels to the `wg-easy` service to allow an average of
-five requests per minute per client IP, with a burst of five requests:
+For example:
 
 ```yaml
 labels:
-    - 'traefik.http.routers.wg-easy-rate-limit.rule=Host(`wg-easy.$example.com$`) && (Path(`/api/auth/password`) || Path(`/api/auth/verify-2fa`) || PathPrefix(`/cnf/`))'
+    - 'traefik.http.routers.wg-easy-rate-limit.rule=Host(`wg-easy.$example.com$`) && (Path(`/api/grants`) || PathPrefix(`/api/grants/`) || Path(`/api/auth/logout`))'
     - 'traefik.http.routers.wg-easy-rate-limit.entrypoints=websecure'
     - 'traefik.http.routers.wg-easy-rate-limit.service=wg-easy'
-    - 'traefik.http.routers.wg-easy-rate-limit.middlewares=wg-easy-rate-limit'
+    - 'traefik.http.routers.wg-easy-rate-limit.middlewares=wg-easy-rate-limit,authentik@file'
     - 'traefik.http.routers.wg-easy-rate-limit.priority=100'
     - 'traefik.http.middlewares.wg-easy-rate-limit.ratelimit.average=5'
     - 'traefik.http.middlewares.wg-easy-rate-limit.ratelimit.period=1m'
     - 'traefik.http.middlewares.wg-easy-rate-limit.ratelimit.burst=5'
 ```
 
-The dedicated router applies the [rate limit middleware](https://doc.traefik.io/traefik/v3.7/reference/routing-configuration/http/middlewares/ratelimit/)
-only to the sensitive paths. Adjust `average`, `period`, and `burst` for your
-deployment.
+Adjust `average`, `period`, and `burst` for your deployment.

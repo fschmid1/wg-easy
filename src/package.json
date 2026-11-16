@@ -1,7 +1,7 @@
 {
   "name": "wg-easy",
   "version": "15.5.0",
-  "description": "OIDC access portal for short-lived WireGuard configurations.",
+  "description": "Proxy-authenticated access portal for short-lived WireGuard configurations.",
   "private": true,
   "type": "module",
   "scripts": {
@@ -48,7 +48,6 @@
     "js-sha256": "^1.0.0",
     "nuxt": "^4.6.4",
     "obug": "^3.0.0",
-    "openid-client": "^6.8.9",
     "otpauth": "^9.6.0",
     "pinia": "^4.1.0",
     "qr": "^0.7.2",

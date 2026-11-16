@@ -4,7 +4,7 @@ import { connect } from '#db/sqlite';
 import { getDatabase, setDatabase } from '#db';
 import * as vpn from '#server/features/vpn/lifecycle';
 import { startMaintenance } from '#server/jobs/maintenance';
-import { RELEASE, WG_ENV, assertOidcConfigured } from '#server/utils/config';
+import { RELEASE, WG_ENV, assertAuthConfigured } from '#server/utils/config';
 
 export default defineNitroPlugin(async (nitroApp) => {
   console.log(`
@@ -17,7 +17,7 @@ export default defineNitroPlugin(async (nitroApp) => {
 ┃ Arch:     ${process.arch.padEnd(38)} ┃
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
 `);
-  assertOidcConfigured();
+  assertAuthConfigured();
   const database = await connect({
     interfaceName: WG_ENV.WG_INTERFACE,
     disableIpv6: WG_ENV.DISABLE_IPV6,

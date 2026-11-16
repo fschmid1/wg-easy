@@ -11,7 +11,7 @@ export function defineAuthenticatedEventHandler<T>(
   handler: (params: { event: RequestEvent; user: PortalUser }) => T
 ) {
   return defineEventHandler(async (event) => {
-    const user = await getCurrentUser(event);
+    const user = getCurrentUser(event);
     return handler({ event, user });
   });
 }

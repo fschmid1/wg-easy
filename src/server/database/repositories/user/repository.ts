@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne, or } from 'drizzle-orm';
+import { and, eq, isNull, notInArray, or } from 'drizzle-orm';
 
 import { user } from './schema';
 
@@ -37,10 +37,15 @@ export class UserRepository {
     return this.db.update(user).set(data).where(eq(user.id, id));
   }
 
-  /** Removes accounts left over from the pre-OIDC install. */
-  async deleteNonOidc() {
+  /** Removes accounts left over from installs before the access portal. */
+  async deleteLegacy() {
     return this.db
       .delete(user)
-      .where(or(isNull(user.oauthProvider), ne(user.oauthProvider, 'oidc')));
+      .where(
+        or(
+          isNull(user.oauthProvider),
+          notInArray(user.oauthProvider, ['oidc', 'proxy'])
+        )
+      );
   }
 }

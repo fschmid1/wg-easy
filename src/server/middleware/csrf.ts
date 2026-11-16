@@ -6,7 +6,8 @@ import { getTrustedRequestURL } from '#server/http/request';
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export default defineEventHandler((event) => {
-  // Opt in through proxy configuration until the next major release.
+  // TRUSTED_PROXIES is required at startup, so identity headers can never be
+  // trusted without it and the check is always active.
   if (WG_ENV.TRUSTED_PROXIES.length === 0) {
     return;
   }
@@ -28,7 +29,7 @@ export default defineEventHandler((event) => {
     return;
   }
 
-  // Protect login and grant writes too; credentials do not bypass validation.
+  // Protect logout and grant writes too; a session does not bypass validation.
   throw createError({
     status: 403,
     statusText: 'Invalid request origin',

@@ -238,9 +238,6 @@ importers:
       obug:
         specifier: ^3.0.0
         version: 3.0.0
-      openid-client:
-        specifier: ^6.8.9
-        version: 6.8.9
       otpauth:
         specifier: ^9.6.0
         version: 9.6.0
@@ -4373,9 +4370,6 @@ packages:
       '@types/node':
         optional: true
 
-  oauth4webapi@3.8.8:
-    resolution: {integrity: sha512-8N28E+a/oxfXWBgOMt+ZP/JUf/XR+IFbvkAEPP3gznXOMv9BpAAwiIj0TFNz3tGTPc0ZQ8zmWBNgN1nAys0gng==}
-
   object-deep-merge@2.0.1:
     resolution: {integrity: sha512-aKttDKcU3pyZqKcCkDhsMn70WmZFG2JGDQLP9EcLyTSIFQRCPWLAmBZRLJnrVUrhPG1jETEEbfdgbNtJf1LyMg==}
 
@@ -4411,9 +4405,6 @@ packages:
   open@11.0.4:
     resolution: {integrity: sha512-++Zlftm0kVLPmzC06t6epuWmcRMDbI4z5P3NNX979WA/k23+NtSOynEGzsVfZwguKw2mi5umVgnBlJQMwRz4Pg==}
     engines: {node: '>=20'}
-
-  openid-client@6.8.9:
-    resolution: {integrity: sha512-6mXMRNJxDOf6BflEWLXul1UwzLFz++9Ofz1PYwPwwsJsyXBsbfkO+Jo255SW1qnFNLYz4EJWHz42X4OJJrya/g==}
 
   optionator@0.9.4:
     resolution: {integrity: sha512-6IpQ7mKUxRcZNLIObR0hz7lxsapSSIYNZJwXPGeF0mTVqGKFIXj1DQcMoT22S3ROcLyY/rz0PWaWZ9ayWmad9g==}
@@ -9894,8 +9885,6 @@ snapshots:
       - xml2js
       - yaml
 
-  oauth4webapi@3.8.8: {}
-
   object-deep-merge@2.0.1: {}
 
   object-identity@0.2.3: {}
@@ -9930,11 +9919,6 @@ snapshots:
       is-inside-container: 1.0.0
       powershell-utils: 0.2.1
       wsl-utils: 1.0.1
-
-  openid-client@6.8.9:
-    dependencies:
-      jose: 6.2.15
-      oauth4webapi: 3.8.8
 
   optionator@0.9.4:
     dependencies:

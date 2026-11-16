@@ -58,9 +58,15 @@ volumes:
 }
 
 wg-easy.example.com {
+        # The portal has no login page; Caddy authenticates through Authentik and
+        # copies the identity headers to the portal.
+        forward_auth authentik-server:9000 {
+                uri /outpost.goauthentik.io/auth/caddy
+                copy_headers X-Authentik-Username X-Authentik-Groups X-Authentik-Email X-Authentik-Name X-Authentik-Uid
+        }
         # since the container will share the network with wg-easy
         # we can use the proper container name
-        reverse_proxy wg-easy:80
+        reverse_proxy wg-easy:51821
         tls internal
 }
 ```
@@ -79,7 +85,9 @@ services:
     # sync container name and port according to Caddyfile
     container_name: wg-easy
     environment:
-      - PORT=80
+      # The address Caddy uses to reach the portal.
+      - TRUSTED_PROXIES=172.18.0.0/16
+      - AUTH_ALLOWED_GROUPS=vpn-users
     # no need to publish the HTTP server anymore
     ports:
       - "51820:51820/udp"
@@ -100,7 +108,10 @@ networks:
 sudo docker compose up -d
 ```
 
-You can now access `wg-easy` at [https://wg-easy.example.com](https://wg-easy.example.com) and start the setup.
+You can now access `wg-easy` at [https://wg-easy.example.com](https://wg-easy.example.com).
+Caddy authenticates through Authentik first; the portal then checks the forwarded groups
+against `AUTH_ALLOWED_GROUPS`. Create a Proxy provider and an Application in Authentik for
+that host before the first visit.
 
 ## Rate Limiting
 
@@ -108,13 +119,9 @@ wg-easy does not implement rate limiting. Configure Caddy, a Caddy rate
 limiting module, or an external security tool such as CrowdSec to limit requests
 to these paths:
 
-- `/api/auth/password`
-- `/api/auth/verify-2fa`
-- `/cnf/*`
-
-Also protect requests using [Basic Authentication](../../advanced/api.md) on
-all `/api/*` routes. Basic credentials are checked on each authenticated API
-request, so limiting the password sign-in path alone does not cover them.
+- `/api/grants`
+- `/api/grants/*`
+- `/api/auth/logout`
 
 Choose limits appropriate for your deployment. When using wg-easy security logs
 for detection, configure [`TRUSTED_PROXIES`](../../advanced/config/optional-config.md#trusted-proxies)

@@ -19,26 +19,22 @@
       <span>{{ errorMessage }}</span>
     </div>
 
-    <section
-      v-if="!auth.userData && !signInPrompt"
-      class="panel flex items-center gap-3 p-5"
-      aria-live="polite"
-    >
-      <span class="spinner" aria-hidden="true" />
-      <div>
-        <p class="text-sm font-medium">Signing in</p>
-        <p class="mt-0.5 text-[13px] text-muted">
-          Redirecting to your identity provider…
-        </p>
-      </div>
-    </section>
-
-    <section v-else-if="!auth.userData">
+    <section v-if="!auth.userData">
       <div class="max-w-[34rem]">
         <h1 class="display">
-          {{ signedOut ? 'Signed out' : 'Request VPN access' }}
+          {{
+            denied
+              ? 'Access denied'
+              : signedOut
+                ? 'Signed out'
+                : 'Not signed in'
+          }}
         </h1>
-        <p v-if="signedOut" class="lede">
+        <p v-if="denied" class="lede">
+          You are signed in, but your account is not allowed to request VPN
+          access.
+        </p>
+        <p v-else-if="signedOut" class="lede">
           Your session and WireGuard access have ended. Sign in again to get a
           new configuration.
         </p>
@@ -46,7 +42,21 @@
           Sign in with your organization account to get a WireGuard
           configuration for this session.
         </p>
-        <button class="btn btn-primary mt-7" type="button" @click="signIn">
+        <button
+          v-if="denied"
+          class="btn btn-primary mt-7"
+          type="button"
+          :disabled="busy"
+          @click="switchAccount"
+        >
+          Use a different account
+        </button>
+        <button
+          v-else
+          class="btn btn-primary mt-7"
+          type="button"
+          @click="signIn"
+        >
           Sign in
         </button>
       </div>
@@ -274,9 +284,8 @@ import type {
 } from '#shared/contracts/identity';
 
 const auth = useAuthStore();
-const route = useRoute();
 
-// Set before leaving for the identity provider so its return to `/` does not
+// Set before leaving for the proxy sign-out so returning to `/` does not
 // immediately sign the user back in through the provider's own SSO session.
 const SIGNED_OUT_KEY = 'wg-portal:signed-out';
 
@@ -299,22 +308,15 @@ const initials = computed(() => {
     .join('');
 });
 
-const denied = computed(() => route.query.error === 'access_denied');
-
-// A denied login and a deliberate logout must stay on the portal so the user
-// can read the message or choose to sign in again.
-const signInPrompt = computed(() => denied.value || signedOut.value);
+const denied = computed(() => auth.denied);
 
 onMounted(async () => {
   signedOut.value = consumeSignedOut();
 
-  if (denied.value) {
-    errorMessage.value =
-      'You are signed in, but your account is not allowed to request VPN access.';
-  }
-
-  if (!auth.userData && !signInPrompt.value) {
-    window.location.replace('/api/auth/login');
+  // The proxy is responsible for authenticating; there is no client-side
+  // login to start. Reaching this state means the proxy passed the request
+  // through without identity headers.
+  if (!auth.userData) {
     return;
   }
 
@@ -347,7 +349,9 @@ async function load() {
 
 function signIn() {
   rememberSignedOut(false);
-  window.location.href = '/api/auth/login';
+  // A navigation (not a reload) lets the forward-auth proxy run its login
+  // flow again, including on a URL that still carries a signed-out marker.
+  window.location.assign('/');
 }
 
 async function generate() {
@@ -380,12 +384,28 @@ async function revoke(grant: GrantSummary) {
 
 async function logout() {
   await run(async () => {
-    const result = await $fetch<{ redirect: string }>('/api/auth/logout', {
-      method: 'POST',
-    });
+    await endSession();
     rememberSignedOut(true);
-    window.location.href = result.redirect;
   });
+}
+
+/**
+ * The proxy still has an SSO session for a user the portal rejects; ending it
+ * lets the browser authenticate as someone else.
+ */
+async function switchAccount() {
+  await run(endSession);
+}
+
+async function endSession() {
+  const result = await $fetch<{ redirect: string | null }>('/api/auth/logout', {
+    method: 'POST',
+  });
+  if (result.redirect) {
+    window.location.href = result.redirect;
+  } else {
+    window.location.reload();
+  }
 }
 
 function rememberSignedOut(value: boolean) {

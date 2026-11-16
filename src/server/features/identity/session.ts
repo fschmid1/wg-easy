@@ -5,18 +5,20 @@ import {
   deleteCookie,
   getCookie,
   setCookie,
-  useSession,
+  type RequestEvent,
 } from 'nuxt/server';
-import type { RequestEvent } from 'nuxt/server';
-import * as oauthClient from 'openid-client';
-
-import * as oauth from './oauth';
 
 import * as grants from '#server/features/vpn/grants';
 import { publicUser } from '#server/features/identity';
-import { getDatabase } from '#db';
 import {
-  OIDC_ENV,
+  assertAllowedAccess,
+  identityFromHeaders,
+  type ProxyIdentity,
+} from '#server/features/identity/headers';
+import { getDatabase } from '#db';
+import type { UserType } from '#db/repositories/user/types';
+import {
+  AUTH_ENV,
   SESSION_ENV,
   SERVER_DEBUG,
   WG_ENV,
@@ -24,102 +26,110 @@ import {
 import type { PortalUser } from '#shared/contracts/identity';
 
 const SESSION_COOKIE = 'wg-portal';
-const FLOW_COOKIE = 'wg-portal-flow';
 
-type FlowSession = Partial<{
-  oauth_verifier: string;
-  oauth_nonce: string;
-  oauth_state: string;
-}>;
-
-const clearFlow = {
-  oauth_nonce: undefined,
-  oauth_state: undefined,
-  oauth_verifier: undefined,
+export type IdentityResolution = {
+  user?: PortalUser;
+  /** The proxy vouched for a user that the portal's allow-lists reject. */
+  denied?: boolean;
 };
 
-function hashToken(token: string) {
-  return createHash('sha256').update(token).digest('hex');
-}
+/**
+ * Resolves the request's portal user. A live portal session wins; otherwise a
+ * trusted identity header provisions a user and starts a session.
+ */
+export async function resolveIdentity(
+  event: RequestEvent
+): Promise<IdentityResolution> {
+  const identity = identityFromHeaders(event);
+  const session = await userFromSession(event);
 
-async function sessionPassword() {
-  return (await getDatabase().general.getSessionConfig()).sessionPassword;
-}
-
-async function useFlowSession(event: RequestEvent) {
-  return useSession<FlowSession>(event, {
-    name: FLOW_COOKIE,
-    password: await sessionPassword(),
-    maxAge: 10 * 60,
-    cookie: { maxAge: 10 * 60, secure: !WG_ENV.INSECURE },
-  });
-}
-
-export async function beginLogin(event: RequestEvent) {
-  const config = await oauth.buildOidcConfig();
-  const verifier = oauthClient.randomPKCECodeVerifier();
-  const challenge = await oauthClient.calculatePKCECodeChallenge(verifier);
-  const nonce = oauthClient.randomNonce();
-  const state = oauthClient.randomState();
-  const session = await useFlowSession(event);
-  await session.update({
-    ...clearFlow,
-    oauth_nonce: nonce,
-    oauth_verifier: verifier,
-    oauth_state: state,
-  });
-  return oauthClient
-    .buildAuthorizationUrl(config, {
-      redirect_uri: oauth.callbackUrl(event),
-      scope: OIDC_ENV.SCOPES.join(' '),
-      code_challenge: challenge,
-      code_challenge_method: 'S256',
-      nonce,
-      state,
-    })
-    .toString();
-}
-
-export async function completeLogin(event: RequestEvent) {
-  const config = await oauth.buildOidcConfig();
-  const session = await useFlowSession(event);
-  const { oauth_nonce, oauth_verifier, oauth_state } = session.data;
-  if (!oauth_nonce || !oauth_verifier || !oauth_state) {
-    throw createError({ status: 400, statusText: 'Missing OAuth state' });
+  if (session && (!identity || sameIdentity(session.user, identity))) {
+    return { user: publicUser(session.user) };
   }
-  await session.update(clearFlow);
+  if (session) {
+    // The proxy now vouches for a different user in this browser. The old
+    // session and its grant must not carry over to them.
+    SERVER_DEBUG('Proxy identity changed; ending the previous session');
+    await endSession(session.sessionId);
+  }
 
-  const info = await oauth.getUserInfo(event, config, {
-    oauth_nonce,
-    oauth_verifier,
-    oauth_state,
-  });
+  if (!identity) {
+    return {};
+  }
 
-  const user = await upsertUser(info);
+  try {
+    assertAllowedAccess(identity);
+  } catch {
+    return { denied: true };
+  }
+
+  const user = await upsertUser(identity);
+  if (!user.enabled) {
+    // An account can be disabled in the database; never vouch for it.
+    return { denied: true };
+  }
   await grants.enforceCap(user.id);
   await createSession(event, user.id);
   SERVER_DEBUG(`New portal session for user ${user.id} (${user.username})`);
-  return publicUser(user);
+  return { user: publicUser(user) };
 }
 
-async function upsertUser(info: {
-  sub: string;
-  email: string;
-  username: string;
-  name: string;
-}) {
+function sameIdentity(user: UserType, identity: ProxyIdentity) {
+  return user.oauthProvider === 'proxy' && user.oauthId === identity.subject;
+}
+
+async function userFromSession(
+  event: RequestEvent
+): Promise<{ user: UserType; sessionId: string } | undefined> {
+  const token = getCookie(event, SESSION_COOKIE);
+  if (!token) {
+    return undefined;
+  }
+  const sessionId = hashToken(token);
+  const row = await getDatabase().sessions.get(sessionId);
+  if (!row || row.revokedAt) {
+    return undefined;
+  }
+  const now = Date.now();
+  if (now >= Date.parse(row.expiresAt)) {
+    await endSession(sessionId);
+    return undefined;
+  }
+  if (now - Date.parse(row.lastSeenAt) > SESSION_ENV.IDLE) {
+    await endSession(sessionId);
+    return undefined;
+  }
+  if (now - Date.parse(row.lastSeenAt) > 60_000) {
+    await getDatabase().sessions.touch(sessionId, new Date(now).toISOString());
+  }
+  const user = await getDatabase().users.get(row.userId);
+  if (!user || !user.enabled) {
+    return undefined;
+  }
+  return { user, sessionId };
+}
+
+async function upsertUser(info: ProxyIdentity) {
   return getDatabase().transaction(async ({ users }) => {
-    const linked = await users.getByOAuth('oidc', info.sub);
+    const linked = await users.getByOAuth('proxy', info.subject);
     if (linked) {
       return linked;
     }
-    const existing = await users.getByEmail(info.email);
+    // A user provisioned by the previous OIDC build keeps their row and
+    // grants; the provider link is simply rewritten.
+    const existing = info.email
+      ? await users.getByEmail(info.email)
+      : undefined;
     if (existing) {
       await users.update(existing.id, {
-        oauthProvider: 'oidc',
-        oauthId: info.sub,
+        oauthProvider: 'proxy',
+        oauthId: info.subject,
       });
-      return { ...existing, oauthProvider: 'oidc', oauthId: info.sub };
+      return {
+        ...existing,
+        oauthProvider: 'proxy',
+        oauthId: info.subject,
+      };
     }
     let username = info.username;
     for (let suffix = 1; await users.getByUsername(username); suffix++) {
@@ -133,14 +143,18 @@ async function upsertUser(info: {
       role: 2,
       totpVerified: false,
       enabled: true,
-      oauthProvider: 'oidc',
-      oauthId: info.sub,
+      oauthProvider: 'proxy',
+      oauthId: info.subject,
     });
     if (!created) {
       throw new Error('Failed to create user');
     }
     return created;
   });
+}
+
+function hashToken(token: string) {
+  return createHash('sha256').update(token).digest('hex');
 }
 
 async function createSession(event: RequestEvent, userId: number) {
@@ -161,33 +175,16 @@ export async function currentSessionId(event: RequestEvent) {
   return token ? hashToken(token) : undefined;
 }
 
-export async function getCurrentUser(event: RequestEvent): Promise<PortalUser> {
-  const token = getCookie(event, SESSION_COOKIE);
-  if (!token) {
-    throw createError({ status: 401, statusText: 'Not authenticated' });
+/** Reads the user that the identity middleware already resolved. */
+export function getCurrentUser(event: RequestEvent): PortalUser {
+  const context = event.context as IdentityResolution;
+  if (context.user) {
+    return context.user;
   }
-  const id = hashToken(token);
-  const row = await getDatabase().sessions.get(id);
-  if (!row || row.revokedAt) {
-    throw createError({ status: 401, statusText: 'Not authenticated' });
+  if (context.denied) {
+    throw createError({ status: 403, statusText: 'Access denied' });
   }
-  const now = Date.now();
-  if (now >= Date.parse(row.expiresAt)) {
-    await endSession(id);
-    throw createError({ status: 401, statusText: 'Session expired' });
-  }
-  if (now - Date.parse(row.lastSeenAt) > SESSION_ENV.IDLE) {
-    await endSession(id);
-    throw createError({ status: 401, statusText: 'Session timed out' });
-  }
-  if (now - Date.parse(row.lastSeenAt) > 60_000) {
-    await getDatabase().sessions.touch(id, new Date(now).toISOString());
-  }
-  const user = await getDatabase().users.get(row.userId);
-  if (!user || !user.enabled) {
-    throw createError({ status: 401, statusText: 'Not authenticated' });
-  }
-  return publicUser(user);
+  throw createError({ status: 401, statusText: 'Not authenticated' });
 }
 
 /** Revokes the current session and its grant, then clears the cookie. */
@@ -210,20 +207,10 @@ async function endSession(id: string) {
   }
 }
 
-/** Best-effort RP-initiated logout at the identity provider. */
-export async function logoutUrl(event: RequestEvent) {
-  try {
-    const config = await oauth.buildOidcConfig();
-    return oauthClient
-      .buildEndSessionUrl(config, {
-        client_id: OIDC_ENV.CLIENT_ID!,
-        post_logout_redirect_uri: oauth
-          .callbackUrl(event)
-          .replace('/api/auth/callback', '/'),
-      })
-      .toString();
-  } catch (error) {
-    SERVER_DEBUG('IdP logout unavailable:', error);
-    return '/';
-  }
+/**
+ * Where the browser goes after the local session ends. The forward-auth proxy
+ * owns the SSO session, so signing out there is the only way to end it.
+ */
+export function logoutUrl(): string | null {
+  return AUTH_ENV.LOGOUT_URL ?? null;
 }

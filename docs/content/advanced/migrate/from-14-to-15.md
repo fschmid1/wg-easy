@@ -2,17 +2,19 @@
 title: Upgrade to the Access Portal
 ---
 
-This build replaces the long-lived client admin UI with an OIDC-only access portal.
+This build replaces the long-lived client admin UI with a proxy-authenticated access portal.
 The upgrade is **destructive** and there is no rollback path.
 
 ## What changes
 
 - There is no admin UI, setup wizard, password login, TOTP, Google or GitHub login,
   client list, account page, or CLI client management.
-- OIDC is the only authentication method. The required variables are listed in
-  [OIDC Authentication](../config/external-authentication.md).
+- The portal authenticates from headers set by a forward-auth proxy (Traefik + Authentik
+  by default). The required variables are listed in
+  [Proxy Authentication](../config/external-authentication.md).
 - Existing long-lived clients are not migrated. They must be destroyed.
-- Users are provisioned from the OIDC `sub` claim on first authorized login.
+- Users are provisioned from the proxy's subject header on the first authorized request.
+  Accounts from the previous OIDC build are relinked by email.
 - Configuration changes are made through environment variables, not through the UI.
 
 ## Before upgrading
@@ -33,7 +35,7 @@ The upgrade is **destructive** and there is no rollback path.
     ```
 
 2. Update the image and configure the required portal variables from
-    [Getting Started](../../getting-started.md).
+   [Getting Started](../../getting-started.md).
 
 3. Start once with the legacy wipe enabled:
 

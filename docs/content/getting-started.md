@@ -26,25 +26,26 @@ You need a container runtime (like _Docker_ or _Podman_) and
 [docker-compose]: https://docs.docker.com/compose/
 [docs-podman]: ./examples/tutorials/podman-nft.md
 
-## Identity Provider
+## Forward-Auth Proxy
 
-Register a confidential client at your provider:
+The portal does not talk to an identity provider directly. It expects a proxy in front of
+it that authenticates the user and forwards their identity as headers. The reference setup
+is **Traefik + Authentik**:
 
-| Setting        | Value                                                   |
-| -------------- | ------------------------------------------------------- |
-| Redirect URI   | `https://your-portal.example.com/api/auth/callback`     |
-| Post logout    | `https://your-portal.example.com/`                      |
-| Scopes         | `openid email profile groups` (adjust the group scope)  |
-| Grant type     | Authorization code with PKCE                            |
+1. In Authentik, create a Proxy provider and an Application, and bind them to an outpost.
+   Set the external host to the portal's public URL.
+2. Add an authorization policy to the application. Users who fail it are stopped at the
+   proxy and never reach the portal.
+3. Configure Traefik `forwardAuth` to copy `X-authentik-username`, `X-authentik-groups`,
+   `X-authentik-email`, `X-authentik-name`, and `X-authentik-uid` to the portal.
 
-Only members of the groups listed in `OIDC_ALLOWED_GROUPS` may request a
-configuration. Group membership is checked when the user signs in; removing a user
-from the group does not terminate a session that already exists. The worst-case
-offboarding window is the grant's maximum lifetime (8 hours by default).
+Only members of the groups listed in `AUTH_ALLOWED_GROUPS` may request a configuration.
+The portal checks that list when it creates a session; the proxy's own policy is checked on
+every request. Removing a user from the Authentik application blocks the portal
+immediately, while an already-issued WireGuard peer ends with its session.
 
-See [OIDC Authentication](./advanced/config/external-authentication.md) for every
-provider-related variable, including nested group claims and an optional email-domain
-gate.
+See [Proxy Authentication](./advanced/config/external-authentication.md) for the Traefik
+configuration, the header mapping, and an optional email-domain gate.
 
 ## Deploying the Image
 
@@ -76,17 +77,14 @@ tag.
 ### Required environment
 
 ```dotenv
-OAUTH_OIDC_SERVER=https://idp.example.com
-OAUTH_OIDC_NAME=Example IdP
-OAUTH_OIDC_CLIENT_ID=wg-easy
-OAUTH_OIDC_CLIENT_SECRET=...
-OIDC_ALLOWED_GROUPS=vpn-users
+TRUSTED_PROXIES=172.18.0.0/16
+AUTH_ALLOWED_GROUPS=vpn-users
 VPN_HOST=vpn.example.com
 ```
 
-The container refuses to start when the OIDC server, client ID, client secret, or
-allowed groups are missing. `VPN_HOST` is the host name or address written into every
-generated configuration.
+The container refuses to start when `TRUSTED_PROXIES` or the allowed groups are missing.
+`TRUSTED_PROXIES` must contain the address or CIDR that the portal sees for the proxy.
+`VPN_HOST` is the host name or address written into every generated configuration.
 
 Start it with:
 
@@ -95,9 +93,8 @@ docker compose up -d
 ```
 
 The portal listens on `51821/tcp` and WireGuard on `51820/udp` by default. Terminate TLS
-at a reverse proxy and set `TRUSTED_PROXIES` so forwarded host and scheme headers are
-trusted. Keep `INSECURE=false` for HTTPS deployments so the session cookie is marked
-`Secure`.
+at the proxy and keep the portal reachable only through it. Keep `INSECURE=false` for
+HTTPS deployments so the session cookie is marked `Secure`.
 
 /// danger | Use the Correct Commands For Stopping and Starting `wg-easy`
 

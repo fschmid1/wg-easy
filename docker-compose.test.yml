@@ -1,20 +1,25 @@
 services:
-  mock-oidc:
+  # Stands in for Traefik + an Authentik outpost: it proxies to the portal and
+  # attaches the X-authentik-* identity headers. The browser only talks to it.
+  mock-auth:
     image: wg-easy-e2e:local
     entrypoint: ["node"]
-    command: ["/mock-oidc/server.mjs"]
+    command: ["/mock-auth/server.mjs"]
     environment:
-      MOCK_OIDC_GROUPS: ${E2E_OIDC_GROUPS:-vpn-users}
+      MOCK_AUTH_TARGET: http://wg-easy:51821
+      MOCK_AUTH_GROUPS: ${E2E_AUTH_GROUPS:-vpn-users}
     volumes:
-      - ./src/test/e2e/mock-oidc:/mock-oidc:ro
+      - ./src/test/e2e/mock-auth:/mock-auth:ro
+    networks:
+      default:
+        ipv4_address: 10.99.0.10
     ports:
-      # The browser resolves the mock-oidc hostname to this published port.
-      - "127.0.0.1:9000:9000"
+      - "127.0.0.1::51821"
     healthcheck:
       test:
         - CMD-SHELL
         - >-
-          node -e "fetch('http://127.0.0.1:9000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+          node -e "fetch('http://127.0.0.1:51821/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
       interval: 2s
       timeout: 5s
       retries: 30
@@ -27,23 +32,19 @@ services:
       DISABLE_IPV6: "true"
       DEBUG: ""
       PORTAL_WIPE_LEGACY: "1"
-      OAUTH_OIDC_SERVER: http://mock-oidc:9000
-      OAUTH_OIDC_NAME: Mock OIDC
-      OAUTH_OIDC_CLIENT_ID: wg-easy
-      OAUTH_OIDC_CLIENT_SECRET: e2e-secret
-      OIDC_ALLOWED_GROUPS: vpn-users
+      # Only the mock-auth container may supply identity headers.
+      TRUSTED_PROXIES: 10.99.0.10/32
+      AUTH_ALLOWED_GROUPS: vpn-users
       VPN_HOST: vpn.example.test
       VPN_PORT: "51820"
     depends_on:
-      mock-oidc:
+      mock-auth:
         condition: service_healthy
     cap_add:
       - NET_ADMIN
     sysctls:
       net.ipv4.ip_forward: "1"
       net.ipv4.conf.all.src_valid_mark: "1"
-    ports:
-      - "127.0.0.1::51821"
     networks:
       default:
         aliases:
@@ -70,6 +71,12 @@ services:
       net.ipv4.conf.all.src_valid_mark: "1"
     healthcheck:
       disable: true
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.99.0.0/24
 
 volumes:
   wireguard:

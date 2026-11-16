@@ -212,13 +212,13 @@ export async function reconcile() {
   );
   if (legacy.length > 0 && !WG_ENV.PORTAL_WIPE_LEGACY) {
     throw new Error(
-      `Found ${legacy.length} long-lived client(s) from the previous install. This build is an OIDC access portal and cannot manage them. Start once with PORTAL_WIPE_LEGACY=1 to destroy them.`
+      `Found ${legacy.length} long-lived client(s) from the previous install. This build is a short-lived access portal and cannot manage them. Start once with PORTAL_WIPE_LEGACY=1 to destroy them.`
     );
   }
   await database.transaction(async (tx) => {
     if (legacy.length > 0) {
       await tx.clients.deleteMany(legacy.map((client) => client.id));
-      await tx.users.deleteNonOidc();
+      await tx.users.deleteLegacy();
     }
     const network = await tx.interfaces.get();
     if (

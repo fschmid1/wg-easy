@@ -5,17 +5,18 @@ This supersedes the previous "admin UI for long-lived WireGuard clients" purpose
 
 ## Purpose
 
-A self-service portal where a user authenticates with OIDC, requests **one short-lived
-WireGuard config per login session**, must connect promptly, and loses both the tunnel
-and the session on logout or timeout. There is no user management, no admin UI, no
-password authentication, and no long-lived peers.
+A self-service portal behind a forward-auth proxy (Traefik + Authentik), where a user
+requests **one short-lived WireGuard config per portal session**, must connect promptly,
+and loses both the tunnel and the session on logout or timeout. There is no user
+management, no admin UI, no password authentication, and no long-lived peers.
 
 ## Invariants
 
-- **Identity** is the OIDC `sub`, matched to a local user row and auto-provisioned on
-  first authorized login.
-- **Authorization** is membership in an allow-listed OIDC group. It is evaluated **only
-  at login** and fails closed when the claim is missing or empty.
+- **Identity** is the proxy's subject header (Authentik `uid`), matched to a local user
+  row and auto-provisioned on the first authorized request.
+- **Authorization** is membership in an allow-listed group from the proxy header. It is
+  evaluated when a session is created and fails closed when the header is missing or
+  empty. The proxy also enforces its own policy on every request.
 - A **web session** and a **grant** (WireGuard peer) have separate lifetimes, but a
   grant never outlives the web session that owns it.
 - One session owns at most **one live grant**.
@@ -24,25 +25,28 @@ password authentication, and no long-lived peers.
 
 ## Authentication
 
-An unauthenticated visit to the portal redirects to `/api/auth/login`, so a user never
-has to click through an interstitial. Two states stay on the portal instead: a rejected
-login and the page shown right after logout.
+The portal trusts identity headers only from the addresses in `TRUSTED_PROXIES`, and
+only when the request already originates from the proxy (or the app's loopback during
+SSR). A client that reaches the container directly cannot forge them.
 
-1. `GET /api/auth/login` starts OIDC discovery + PKCE (state and nonce in the sealed
-   pre-session cookie).
-2. The callback fetches userinfo, requires a verified email, and checks the group claim
-   against `OIDC_ALLOWED_GROUPS`. Failure renders a generic "no access" page that never
-   names the group.
-3. The user is upserted by `sub`; a **DB-backed session** is created. The cookie holds a
-   random 256-bit token; the DB stores only its hash. Cookie is `httpOnly`,
-   `SameSite=Lax`, `Secure` unless `INSECURE`, absolute lifetime 8 h, rolling idle 30 min.
+1. On every page and API request, a Nitro middleware resolves the request: a live
+   portal session wins, otherwise the proxy identity headers are read.
+2. The group list (`X-authentik-groups`, pipe-separated) and optional email domain are
+   checked against `AUTH_ALLOWED_GROUPS` / `AUTH_ALLOWED_DOMAINS`. A rejection leaves
+   the page in a generic "access denied" state that never names the group.
+3. The user is upserted by the subject header (falling back to the username); a
+   **DB-backed session** is created. The cookie holds a random 256-bit token; the DB
+   stores only its hash. Cookie is `httpOnly`, `SameSite=Lax`, `Secure` unless
+   `INSECURE`, absolute lifetime 8 h, rolling idle 30 min.
 4. If the user already has three live grants, the oldest grant **and its session** are
    revoked before the new session is issued.
 5. Logout revokes the current grant (peer removed immediately), deletes the session, and
-   then redirects to the IdP `end_session_endpoint` when advertised (best effort; a failed
-   IdP logout never blocks the local revoke).
+   redirects to `AUTH_LOGOUT_URL` (`/outpost.goauthentik.io/sign_out` by default) so the
+   proxy ends the SSO session too. That step is best effort and never blocks the local
+   revoke.
 
-Password, TOTP, Google, GitHub, account linking, and the setup wizard do not exist.
+Password, TOTP, Google, GitHub, account linking, OIDC client credentials, and the setup
+wizard do not exist.
 
 ## Grant lifecycle
 
@@ -90,23 +94,24 @@ Generate -> issued (not revealed) --reveal--> delivered --handshake--> connected
   by one session. It gains `session_id`, `revealed_at`, and `first_handshake_at`; the
   private key is an empty string after reveal.
 - `sessions_table` (new): hashed token, user, created/last-seen/absolute-expiry/revoked-at.
-- `users_table` is reused, keyed to the OIDC subject through `oauth_provider='oidc'` and
-  `oauth_id`. It also stores the sliding issuance counter (`grant_issued_count`,
-  `grant_window_start`). Legacy columns remain for migration compatibility.
+- `users_table` is reused, keyed to the proxy subject through `oauth_provider='proxy'` and
+  `oauth_id`. Rows from the OIDC build are relinked by email. It also stores the sliding
+  issuance counter (`grant_issued_count`, `grant_window_start`). Legacy columns remain for
+  migration compatibility.
 - `interfaces` and `user_configs` remain the persisted effective configuration; environment
   variables override them at boot.
 - `one_time_links` and `/cnf/[token]` are removed.
 
 ## Environment
 
-| Area | Variables |
-| --- | --- |
-| OIDC | `OAUTH_OIDC_SERVER`, `OAUTH_OIDC_NAME`, `OAUTH_OIDC_CLIENT_ID`, `OAUTH_OIDC_CLIENT_SECRET`, `OIDC_SCOPES`, `OIDC_GROUPS_CLAIM`, `OIDC_ALLOWED_GROUPS`, optional `OAUTH_ALLOWED_DOMAINS` |
-| WireGuard | `VPN_HOST`, `VPN_PORT`, `WG_INTERFACE`, `VPN_DNS`, `VPN_MTU` (1300), `VPN_KEEPALIVE` (25), `VPN_ALLOWED_IPS`, `VPN_IPV4_CIDR`, `VPN_IPV6_CIDR`, `VPN_IPV6_ENABLED`, `WG_PRE_UP`, `WG_POST_UP`, `WG_PRE_DOWN`, `WG_POST_DOWN`, `EXPERIMENTAL_AWG` |
-| Grants | `GRANT_DOWNLOAD_WINDOW` (10m), `GRANT_CONNECT_DEADLINE` (10m), `GRANT_MAX_LIFETIME` (8h), `GRANT_IDLE_TIMEOUT` (off), `GRANT_MAX_PER_USER` (3), `GRANT_REISSUE_PER_HOUR` (3) |
-| Sessions | `SESSION_ABSOLUTE` (8h), `SESSION_IDLE` (30m) |
-| Ops | `TRUSTED_PROXIES`, `INSECURE`, `METRICS_ENABLED` (false), `PORTAL_WIPE_LEGACY` |
-| Removed | `PASSWORD`, `PASSWORD_HASH`, `DISABLE_PASSWORD_AUTH`, `INIT_*`, `OAUTH_PROVIDERS`, `OAUTH_AUTO_*` |
+| Area           | Variables                                                                                                                                                                                                                                        |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Authentication | `TRUSTED_PROXIES` (required), `AUTH_ALLOWED_GROUPS` (required), `AUTH_USER_HEADER`, `AUTH_SUBJECT_HEADER`, `AUTH_EMAIL_HEADER`, `AUTH_NAME_HEADER`, `AUTH_GROUPS_HEADER`, `AUTH_GROUPS_SEPARATOR`, `AUTH_ALLOWED_DOMAINS`, `AUTH_LOGOUT_URL`     |
+| WireGuard      | `VPN_HOST`, `VPN_PORT`, `WG_INTERFACE`, `VPN_DNS`, `VPN_MTU` (1300), `VPN_KEEPALIVE` (25), `VPN_ALLOWED_IPS`, `VPN_IPV4_CIDR`, `VPN_IPV6_CIDR`, `VPN_IPV6_ENABLED`, `WG_PRE_UP`, `WG_POST_UP`, `WG_PRE_DOWN`, `WG_POST_DOWN`, `EXPERIMENTAL_AWG` |
+| Grants         | `GRANT_DOWNLOAD_WINDOW` (10m), `GRANT_CONNECT_DEADLINE` (10m), `GRANT_MAX_LIFETIME` (8h), `GRANT_IDLE_TIMEOUT` (off), `GRANT_MAX_PER_USER` (3), `GRANT_REISSUE_PER_HOUR` (3)                                                                     |
+| Sessions       | `SESSION_ABSOLUTE` (8h), `SESSION_IDLE` (30m)                                                                                                                                                                                                    |
+| Ops            | `INSECURE`, `METRICS_ENABLED` (false), `PORTAL_WIPE_LEGACY`                                                                                                                                                                                      |
+| Removed        | `PASSWORD`, `PASSWORD_HASH`, `DISABLE_PASSWORD_AUTH`, `INIT_*`, `OAUTH_PROVIDERS`, `OAUTH_AUTO_*`, `OAUTH_OIDC_*`, `OIDC_*`                                                                                                                      |
 
 ## Portal page
 
@@ -124,26 +129,28 @@ WebSockets.
 - Components: all client CRUD, bulk actions, search, filters, charts, one-time links, and
   the legacy base/form/UI component library, toasts, and color-mode/composable helpers.
 - CLI: `clients:qr`, `db:admin:reset`; the CLI keeps only `--version`/`--help`.
-- Kept: the portal page, OIDC auth routes, QR SVG rendering, the layout, and metrics
+- Kept: the portal page, the logout route, QR SVG rendering, the layout, and metrics
   behind `METRICS_ENABLED`.
 
 ## Security posture
 
-Origin/CSRF validation enabled by `TRUSTED_PROXIES`; `SameSite=Lax`, `HttpOnly` session
+Identity headers are read only from trusted proxy addresses; startup refuses to run
+without `TRUSTED_PROXIES`; group checks fail closed; `SameSite=Lax`, `HttpOnly` session
 cookies; hashed session tokens; a per-user issuance limit; `no-store` on reveal; private
 keys never persist past reveal; generic access-denied page; structured grant lifecycle
 logs without a DB audit trail.
 
-No OIDC tokens are stored, so group removal cannot be detected mid-session. This is
-accepted: worst-case exposure is the grant's 8 h maximum lifetime and the 8 h session
-absolute lifetime, after which the user cannot re-issue.
+The portal evaluates its group allow-list when a session is created, so it cannot notice
+an app-level removal mid-session. The proxy does check its policy on every request, so
+removal at the proxy blocks the portal immediately. Existing WireGuard peers end with
+their session, at most the grant's 8 h maximum lifetime.
 
 ## Upgrade
 
-Startup refuses to run without `OAUTH_OIDC_*`. If legacy long-lived clients exist, startup
-requires `PORTAL_WIPE_LEGACY=1`, then drops legacy users, clients, and one-time links while
-keeping interface and user-config settings. There is no setup wizard, no `INIT_*` seeding,
-and no rollback path.
+Startup refuses to run without `TRUSTED_PROXIES` and `AUTH_ALLOWED_GROUPS`. If legacy
+long-lived clients exist, startup requires `PORTAL_WIPE_LEGACY=1`, then drops legacy
+users, clients, and one-time links while keeping interface and user-config settings.
+There is no setup wizard, no `INIT_*` seeding, and no rollback path.
 
 ## Test plan
 
@@ -151,5 +158,6 @@ Unit: timer origins, reveal burn versus aborted transfer, the full revoke matrix
 fail-closed group check, session absolute/idle expiry, cap and eviction, re-issue limit,
 boot reconciliation, and the legacy-wipe guard.
 
-E2E (mock IdP): login, generate, download, connect, logout kills the tunnel; a non-group
-user is denied; expiry paths run against a controllable clock.
+E2E (mock forward-auth proxy): auto sign-in from headers, generate, download, connect,
+logout kills the tunnel; a non-group user is denied; requests without identity headers
+are rejected; expiry paths run against a controllable clock.

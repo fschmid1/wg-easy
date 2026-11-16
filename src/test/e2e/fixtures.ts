@@ -22,7 +22,7 @@ type App = {
 };
 
 /**
- * `groups` configures the mock identity provider. The portal allow-list is
+ * `groups` configures the mock forward-auth proxy. The portal allow-list is
  * always `vpn-users`, so any other value exercises the access-denied path.
  */
 type Options = { groups: string };
@@ -55,7 +55,7 @@ export const test = base.extend<Options & { app: App }>({
           {
             env: {
               ...process.env,
-              E2E_OIDC_GROUPS: groups,
+              E2E_AUTH_GROUPS: groups,
             },
             timeout: 120_000,
             maxBuffer: 4 * 1024 * 1024,
@@ -69,7 +69,7 @@ export const test = base.extend<Options & { app: App }>({
       const execClient = (args: string[], input?: string) =>
         compose(['exec', '-T', 'vpn-client', ...args], input);
       const getUrl = async () =>
-        `http://${await compose(['port', 'wg-easy', '51821'])}`;
+        `http://${await compose(['port', 'mock-auth', '51821'])}`;
 
       try {
         await compose([

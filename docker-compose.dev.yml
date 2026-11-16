@@ -1,35 +1,30 @@
 services:
-  # Minimal OpenID Connect provider for local development. The portal and the
-  # browser both reach it as `mock-idp.localhost`: Docker resolves the alias to
-  # this service, while the browser resolves the `*.localhost` name to 127.0.0.1
-  # and uses the published port. Override OAUTH_OIDC_* below to use a real IdP.
-  mock-idp:
+  # Stands in for Traefik + an Authentik outpost in local development: it
+  # proxies to the portal and attaches the X-authentik-* identity headers.
+  mock-auth:
     image: wg-easy-dev:local
     build:
       dockerfile: ./Dockerfile.dev
     entrypoint: ["node"]
-    command: ["test/e2e/mock-oidc/server.mjs"]
+    command: ["test/e2e/mock-auth/server.mjs"]
     environment:
-      MOCK_OIDC_ISSUER: http://mock-idp.localhost:9000
-      MOCK_OIDC_CLIENT_ID: ${OAUTH_OIDC_CLIENT_ID:-wg-easy}
-      MOCK_OIDC_CLIENT_SECRET: ${OAUTH_OIDC_CLIENT_SECRET:-dev-secret}
-      MOCK_OIDC_GROUPS: ${MOCK_OIDC_GROUPS:-vpn-users}
-      MOCK_OIDC_NAME: ${MOCK_OIDC_NAME:-Dev User}
-      MOCK_OIDC_EMAIL: ${MOCK_OIDC_EMAIL:-dev@example.test}
-      MOCK_OIDC_USERNAME: ${MOCK_OIDC_USERNAME:-dev}
-    ports:
-      - "127.0.0.1:9000:9000"
+      MOCK_AUTH_TARGET: http://wg-easy:51821
+      MOCK_AUTH_GROUPS: ${MOCK_AUTH_GROUPS:-vpn-users}
+      MOCK_AUTH_USERNAME: ${MOCK_AUTH_USERNAME:-dev}
+      MOCK_AUTH_EMAIL: ${MOCK_AUTH_EMAIL:-dev@example.test}
+      MOCK_AUTH_NAME: ${MOCK_AUTH_NAME:-Dev User}
     networks:
       default:
-        aliases:
-          - mock-idp.localhost
+        ipv4_address: 10.99.0.10
+    ports:
+      - "51821:51821"
     healthcheck:
       test:
         - CMD
         - node
         - -e
         - >-
-          fetch('http://127.0.0.1:9000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))
+          fetch('http://127.0.0.1:51821/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))
       interval: 2s
       timeout: 5s
       retries: 30
@@ -47,20 +42,17 @@ services:
       # - ./data/:/etc/wireguard
     ports:
       - "51820:51820/udp"
-      - "51821:51821/tcp"
     cap_add:
       - NET_ADMIN
       - SYS_MODULE
     depends_on:
-      mock-idp:
+      mock-auth:
         condition: service_healthy
     environment:
       INSECURE: "true"
-      OAUTH_OIDC_SERVER: ${OAUTH_OIDC_SERVER:-http://mock-idp.localhost:9000}
-      OAUTH_OIDC_NAME: ${OAUTH_OIDC_NAME:-Mock OIDC}
-      OAUTH_OIDC_CLIENT_ID: ${OAUTH_OIDC_CLIENT_ID:-wg-easy}
-      OAUTH_OIDC_CLIENT_SECRET: ${OAUTH_OIDC_CLIENT_SECRET:-dev-secret}
-      OIDC_ALLOWED_GROUPS: ${OIDC_ALLOWED_GROUPS:-vpn-users}
+      # Only the mock-auth container may supply identity headers.
+      TRUSTED_PROXIES: 10.99.0.10/32
+      AUTH_ALLOWED_GROUPS: ${AUTH_ALLOWED_GROUPS:-vpn-users}
       VPN_HOST: ${VPN_HOST:-localhost}
       VPN_PORT: ${VPN_PORT:-51820}
       PORTAL_WIPE_LEGACY: "1"
@@ -79,3 +71,9 @@ services:
             - package.json
             - pnpm-lock.yaml
             - pnpm-workspace.yaml
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.99.0.0/24

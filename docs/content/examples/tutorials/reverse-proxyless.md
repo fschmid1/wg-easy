@@ -2,36 +2,34 @@
 title: No Reverse Proxy
 ---
 
-/// warning | Insecure
+/// danger | A forward-auth proxy is required
 
-This is insecure. You should use a reverse proxy to secure the connection.
-
-Only use this method if you know what you are doing.
+The portal has no login of its own. It reads the signed-in user from headers that a
+forward-auth proxy adds to every request. Without a proxy there is nobody to set those
+headers, so every request is unauthenticated and the portal is unusable.
 
 ///
 
-If you only allow access to the web UI from your local network, you can skip the reverse proxy setup. This is not recommended, but it is possible.
+Exposing `51821/tcp` directly does **not** grant access. Requests that do not arrive
+from [`TRUSTED_PROXIES`](../../advanced/config/external-authentication.md) have their
+identity headers ignored, and requests from the proxy's own loopback without headers are
+treated as anonymous.
 
-## Setup
+If you want a single-host setup, run the proxy on the same machine and keep the portal
+bound to loopback:
 
-- Keep the OIDC variables from the [configuration reference](../../advanced/config/external-authentication.md)
-  and set `INSECURE` to `true` to allow the session cookie over HTTP.
+```yaml
+services:
+    wg-easy:
+        ports:
+            - '127.0.0.1:51821:51821/tcp'
+        environment:
+            - TRUSTED_PROXIES=127.0.0.1/32
+            - AUTH_ALLOWED_GROUPS=vpn-users
+            - VPN_HOST=vpn.example.com
+            - INSECURE=false
+```
 
-- The environment should look something like this:
-
-    ```yaml
-    environment:
-        - OAUTH_OIDC_SERVER=https://idp.example.com
-        - OAUTH_OIDC_CLIENT_ID=wg-easy
-        - OAUTH_OIDC_CLIENT_SECRET=...
-        - OIDC_ALLOWED_GROUPS=vpn-users
-        - VPN_HOST=vpn.example.com
-        - INSECURE=true
-    ```
-
-- The OIDC redirect URI must match the address you use, for example
-  `http://192.168.1.10:51821/api/auth/callback`.
-
-- Save the file and restart `wg-easy`.
-
-- Make sure that the portal is not accessible from outside your local network.
+Then configure your proxy to reach the portal at `http://127.0.0.1:51821` and to set the
+identity headers described in
+[Proxy Authentication](../../advanced/config/external-authentication.md).

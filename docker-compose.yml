@@ -4,17 +4,19 @@ volumes:
 services:
   wg-easy:
     environment:
-      # Required: the portal only supports OIDC logins.
-      OAUTH_OIDC_SERVER: ${OAUTH_OIDC_SERVER:?set OAUTH_OIDC_SERVER}
-      OAUTH_OIDC_NAME: ${OAUTH_OIDC_NAME:-OIDC}
-      OAUTH_OIDC_CLIENT_ID: ${OAUTH_OIDC_CLIENT_ID:?set OAUTH_OIDC_CLIENT_ID}
-      OAUTH_OIDC_CLIENT_SECRET: ${OAUTH_OIDC_CLIENT_SECRET:?set OAUTH_OIDC_CLIENT_SECRET}
+      # Required: identity comes from headers set by a forward-auth proxy.
+      # TRUSTED_PROXIES must be the address/CIDR the portal sees for that proxy.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:?set TRUSTED_PROXIES}
       # Only members of these groups may request a configuration.
-      OIDC_ALLOWED_GROUPS: ${OIDC_ALLOWED_GROUPS:?set OIDC_ALLOWED_GROUPS}
-      # Optional: restrict logins to an email domain, or read a nested claim.
-      # OAUTH_ALLOWED_DOMAINS: example.com
-      # OIDC_GROUPS_CLAIM: groups
-      # OIDC_SCOPES: openid email profile groups
+      AUTH_ALLOWED_GROUPS: ${AUTH_ALLOWED_GROUPS:?set AUTH_ALLOWED_GROUPS}
+      # Optional: restrict logins to an email domain.
+      # AUTH_ALLOWED_DOMAINS: example.com
+      # Optional overrides; the defaults match Authentik.
+      # AUTH_USER_HEADER: x-authentik-username
+      # AUTH_EMAIL_HEADER: x-authentik-email
+      # AUTH_GROUPS_HEADER: x-authentik-groups
+      # AUTH_GROUPS_SEPARATOR: "|"
+      # AUTH_LOGOUT_URL: /outpost.goauthentik.io/sign_out
 
       # Client endpoint written into generated configurations.
       VPN_HOST: ${VPN_HOST:?set VPN_HOST}

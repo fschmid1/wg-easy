@@ -79,31 +79,46 @@ export function parseDuration(
   return amount * multiplier;
 }
 
-export const OIDC_ENV = {
-  /** Display name of the only supported identity provider. */
-  NAME: process.env.OAUTH_OIDC_NAME ?? 'OIDC',
-  SERVER: process.env.OAUTH_OIDC_SERVER ?? '',
-  CLIENT_ID: process.env.OAUTH_OIDC_CLIENT_ID,
-  CLIENT_SECRET: process.env.OAUTH_OIDC_CLIENT_SECRET,
-  /** Requested scopes; must include whatever scope carries the group claim. */
-  SCOPES: (process.env.OIDC_SCOPES ?? 'openid email profile groups').split(' '),
-  /** Dotted path to the group claim in the userinfo response. */
-  GROUPS_CLAIM: process.env.OIDC_GROUPS_CLAIM ?? 'groups',
+function header(value: string | undefined, fallback: string) {
+  return (value?.trim() || fallback).toLowerCase();
+}
+
+export const AUTH_ENV = {
+  /**
+   * Forward-auth proxy header carrying the authenticated user's identity.
+   * Defaults match Authentik (Traefik `forwardAuth` with `authResponseHeaders`).
+   */
+  USER_HEADER: header(process.env.AUTH_USER_HEADER, 'x-authentik-username'),
+  SUBJECT_HEADER: header(process.env.AUTH_SUBJECT_HEADER, 'x-authentik-uid'),
+  EMAIL_HEADER: header(process.env.AUTH_EMAIL_HEADER, 'x-authentik-email'),
+  NAME_HEADER: header(process.env.AUTH_NAME_HEADER, 'x-authentik-name'),
+  GROUPS_HEADER: header(process.env.AUTH_GROUPS_HEADER, 'x-authentik-groups'),
+  /** Authentik joins list-valued headers with a pipe. */
+  GROUPS_SEPARATOR: process.env.AUTH_GROUPS_SEPARATOR ?? '|',
   /** Members of any of these groups may use the portal. */
-  ALLOWED_GROUPS: list(process.env.OIDC_ALLOWED_GROUPS) ?? [],
+  ALLOWED_GROUPS: list(process.env.AUTH_ALLOWED_GROUPS) ?? [],
   /** Optional additional gate on the email domain. */
-  ALLOWED_DOMAINS: list(process.env.OAUTH_ALLOWED_DOMAINS) ?? [],
+  ALLOWED_DOMAINS: (list(process.env.AUTH_ALLOWED_DOMAINS) ?? []).map(
+    (domain) => domain.toLowerCase()
+  ),
+  /** Where to send the browser after the local session ends. */
+  LOGOUT_URL:
+    process.env.AUTH_LOGOUT_URL === ''
+      ? undefined
+      : (process.env.AUTH_LOGOUT_URL ?? '/outpost.goauthentik.io/sign_out'),
 };
 
-export function assertOidcConfigured() {
-  if (!OIDC_ENV.SERVER || !OIDC_ENV.CLIENT_ID || !OIDC_ENV.CLIENT_SECRET) {
+export function assertAuthConfigured() {
+  // Identity headers are only trustworthy when they come from the proxy.
+  // Without a trusted peer, any client could claim to be any user.
+  if (WG_ENV.TRUSTED_PROXIES.length === 0) {
     throw new Error(
-      'This build is an OIDC-only access portal. Set OAUTH_OIDC_SERVER, OAUTH_OIDC_CLIENT_ID and OAUTH_OIDC_CLIENT_SECRET.'
+      'This build authenticates from proxy headers. Set TRUSTED_PROXIES to the address or CIDR of the forward-auth proxy so identity headers can be trusted.'
     );
   }
-  if (OIDC_ENV.ALLOWED_GROUPS.length === 0) {
+  if (AUTH_ENV.ALLOWED_GROUPS.length === 0) {
     throw new Error(
-      'Set OIDC_ALLOWED_GROUPS to the group(s) allowed to request VPN access.'
+      'Set AUTH_ALLOWED_GROUPS to the group(s) allowed to request VPN access.'
     );
   }
 }
@@ -188,9 +203,10 @@ export const WG_ENV = {
 };
 
 SERVER_DEBUG(`
-Access portal: OIDC via ${OIDC_ENV.SERVER}
-Allowed groups: ${OIDC_ENV.ALLOWED_GROUPS.join(', ') || 'None'}
-Allowed domains: ${OIDC_ENV.ALLOWED_DOMAINS.join(', ') || 'All'}
+Access portal: identity from ${AUTH_ENV.USER_HEADER} headers
+Trusted proxies: ${WG_ENV.TRUSTED_PROXIES.join(', ')}
+Allowed groups: ${AUTH_ENV.ALLOWED_GROUPS.join(', ') || 'None'}
+Allowed domains: ${AUTH_ENV.ALLOWED_DOMAINS.join(', ') || 'All'}
 Grant lifetime: ${GRANT_ENV.MAX_LIFETIME / 60_000} min
 Session lifetime: ${SESSION_ENV.ABSOLUTE / 60_000} min
 `);

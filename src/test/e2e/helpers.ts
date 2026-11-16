@@ -16,8 +16,8 @@ export async function reload(page: Page) {
 }
 
 export async function login(page: Page, url = '/') {
-  // Opening an unauthenticated portal redirects to the identity provider and
-  // back; no click is required.
+  // The forward-auth proxy attaches identity headers, so the portal renders
+  // signed in on the first request; no click is required.
   await goto(page, url);
   await expect(page.getByText('Signed in as', { exact: true })).toBeVisible();
   await expect(
@@ -28,10 +28,10 @@ export async function login(page: Page, url = '/') {
 export async function loginDenied(page: Page) {
   await goto(page, '/');
   await expect(
-    page.getByText(/not allowed to request VPN access/)
+    page.getByRole('heading', { name: 'Access denied', exact: true })
   ).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'Sign in', exact: true })
+    page.getByRole('button', { name: 'Use a different account', exact: true })
   ).toBeVisible();
 }
 
@@ -69,6 +69,9 @@ export async function downloadConfiguration(page: Page, card: Locator) {
 
 export async function logout(page: Page) {
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  // The proxy sign-out ends the mock SSO session and returns to the portal.
+  await page.waitForURL(/signed-out=1/);
+  await waitForHydration(page, page.url(), 'hydration');
   await expect(
     page.getByRole('button', { name: 'Sign in', exact: true })
   ).toBeVisible();
